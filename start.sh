@@ -42,7 +42,6 @@ if command -v setsid >/dev/null 2>&1; then
     --state=$STATE \
     --socket=$SOCK \
     --port=$PORT \
-    --accept-dns=false \
     --verbose=1 >> "$LOG" 2>&1 &
 else
   "$BIN" \
@@ -50,7 +49,6 @@ else
     --state=$STATE \
     --socket=$SOCK \
     --port=$PORT \
-    --accept-dns=false \
     --verbose=1 >> "$LOG" 2>&1 &
 fi
 

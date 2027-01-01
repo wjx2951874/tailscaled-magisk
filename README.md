@@ -92,8 +92,8 @@ su -c "ip -4 addr show tailscale0"
 
 ## 注意
 
-- 默认 `--accept-dns=false`：Android 的 DNS 归 netd 管，tailscaled 写 `/etc/resolv.conf` 无效，
-  开了只徒增报错。要用 MagicDNS 主机名就改成 `true` 并自行处理解析。
+- DNS 由 netd 管，tailscaled 写 `/etc/resolv.conf` 无效。想要安静一点就登录后执行一次
+  `tailscale set --accept-dns=false`（这是客户端偏好，不是守护进程参数，写进 `start.sh` 会直接启动失败）。
 - 节点身份在 `/data/adb/tailscale/tailscaled.state`，删掉等于退网。
 - 内核被裁掉 TUN 时（日志报 `operation not permitted` / `no such device`），
   把 `start.sh` 里的 `--tun=tailscale0` 换成 `--tun=userspace-networking`，走本地 SOCKS5 `127.0.0.1:1055`。

@@ -54,8 +54,9 @@ jobs:
           go get "tailscale.com/cmd/tailscaled@$TAG"
           go get "tailscale.com/cmd/tailscale@$TAG"
           mkdir -p "$GITHUB_WORKSPACE/out"
-          go build -trimpath -ldflags "-s -w" -o "$GITHUB_WORKSPACE/out/tailscaled" tailscale.com/cmd/tailscaled
-          go build -trimpath -ldflags "-s -w" -o "$GITHUB_WORKSPACE/out/tailscale" tailscale.com/cmd/tailscale
+          LD="-s -w -X tailscale.com/version.longStamp=${TAG} -X tailscale.com/version.shortStamp=${TAG}"
+          go build -trimpath -ldflags "$LD" -o "$GITHUB_WORKSPACE/out/tailscaled" tailscale.com/cmd/tailscaled
+          go build -trimpath -ldflags "$LD" -o "$GITHUB_WORKSPACE/out/tailscale" tailscale.com/cmd/tailscale
           cd "$GITHUB_WORKSPACE/out"
           sha256sum tailscaled tailscale > SHA256SUMS
           cat SHA256SUMS
