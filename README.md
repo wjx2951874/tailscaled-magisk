@@ -1,66 +1,81 @@
 # Demu Tailscaled（Magisk 模块）
 
 在已 root 的 Android 上让 `tailscaled` 以 root 守护进程方式常驻，**直接占用内核 TUN**，
-不注册 VpnService，因此**不占用系统唯一的 VPN 通道**——Clash、别的 VPN、热点都能同时用。
+不注册 VpnService，因此**不占用系统唯一的 VPN 通道**——Clash、别的 VPN、热点能同时用。
 
-## 和前一代方案的区别
+内置自动更新：**每 6 小时**对照上游 Tailscale，有新稳定版就自己换上。
 
-| 问题 | 上一版（anasfanani/magisk-tailscaled 手改） | 本版 |
+## 相对 anasfanani/magisk-tailscaled 改了什么
+
+| 问题 | 上一代 | 本版 |
 | --- | --- | --- |
-| 启动失败时无任何提示 | `start.sh` 把 stdout/stderr 全扔 `/dev/null` | 全量写进 `/data/adb/tailscale/tailscaled.log` |
-| 手工在 `/data/adb/modules` 建目录，重启不挂载 | —— | 走 `magisk --install-module` / Magisk App 正规安装 |
-| 没有 `/dev/net/tun` | 未处理，tailscaled 起来就崩 | `post-fs-data.sh` 里 `mknod /dev/net/tun c 10 200` |
-| 进程挂了不会自恢复 | 无守护 | `service.sh` 内置 60s 心跳，掉线自动重拉（连续 5 次退避 5 分钟） |
-| `uninstall.sh` 会 `rm -rf /data/adb/tailscale`，节点身份一起没 | 踩过 | 卸载只停进程，节点身份永久保留 |
-| 命令要敲全路径 | —— | `/system/bin/tailscale`、`/system/bin/tailscaled` 软链 |
+| 启动失败无提示 | `start.sh` 把输出全扔 `/dev/null` | 全量写 `/data/adb/tailscale/tailscaled.log` |
+| 手工建模块目录不挂载 | —— | 正规 zip，走 `magisk --install-module` |
+| 没有 `/dev/net/tun` | 未处理，起来就崩 | `post-fs-data.sh` + `start.sh` 两处 `mknod` |
+| 进程挂了不自恢复 | 无守护 | 60 秒心跳重拉，连续 5 次退避 5 分钟 |
+| 卸载 `rm -rf` 掉节点身份 | 踩过 | 卸载只 `pkill`，state 永久保留 |
+| 安装时现下 GitHub 二进制 | 国内卡 0% | 二进制打进 zip，不联网装 |
+| 上游长期不更新 | 停在 v2.0.0.1 | 云端 CI 每 6 小时跟版 + 手机端每 6 小时自更新 |
+
+## 自动更新是怎么闭环的
+
+```
+GitHub Actions（每 6 小时）
+  查 tailscale/tailscale 的 releases.atom → 拿最新稳定 tag
+  该 tag 没发过 → 交叉编译 linux/arm64 → 发布 release（tailscaled / tailscale / SHA256SUMS）
+        ↓
+手机端 tsupdater（每 6 小时）
+  查最新 tag → 跟本地 /data/adb/tailscale/version 比对
+  有新版 → 下载（直连失败自动切 3 个镜像）→ sha256 校验 → 原子替换 → 重启守护
+```
+
+- 手动更新一次：`su -c '/data/adb/tailscale/bin/tsupdater -force'`
+- 只看有没有新版：`su -c '/data/adb/tailscale/bin/tsupdater -check'`
+- 更新日志：`/data/adb/tailscale/update.log`
+
+tsupdater 是自己写的 Go 静态二进制，只用标准库，不依赖 curl / wget（Android 系统里通常没有这两个）。
 
 ## 目录
 
 ```
 module.prop            模块信息
-customize.sh           安装：二进制落到 /data/adb/tailscale/bin，建软链
+customize.sh           安装：三个二进制落地 /data/adb/tailscale/bin，写 version，建软链
 post-fs-data.sh        开机早期：造 /dev/net/tun，铺 socket 软链
-service.sh             开机后期：拉起 tailscaled + 日志 + 守护线程
+start.sh               拉起 tailscaled（幂等，开机/手动/更新后都走它）
+service.sh             开机后期：等 boot_completed → start.sh → 心跳 + 定时更新
 uninstall.sh           卸载：只 pkill，不删 state
-bin/tailscale          v1.106.8 linux/arm64 静态编译
-bin/tailscaled
+updater/               tsupdater 源码（Go，仅标准库）
+.github/workflows/     上游发新版就自动编译发布
+bin/                   打包时放入的 arm64 静态二进制
 ```
 
 ## 安装
 
 ```sh
-# 手机已 root（Magisk）
-adb push demu-tailscaled-v1.106.8.zip /sdcard/Download/
 su -c "magisk --install-module /sdcard/Download/demu-tailscaled-v1.106.8.zip"
-# 或在 Magisk App → 模块 → 从本地安装
+# 或 Magisk App → 模块 → 从本地安装
 ```
 
 重启后：
 
 ```sh
-su -c "tailscale status"
-su -c "tailscale up"          # 只有没有旧 state 时才需要，会打印登录链接
+su -c "tailscale status"     # 已软链到 /system/bin，不用敲全路径
+su -c "tailscale up"         # 只有没有旧 state 时才需要，会打印登录链接
 ```
 
 ## 排查
 
 ```sh
 su -c "cat /data/adb/tailscale/tailscaled.log"
+su -c "cat /data/adb/tailscale/update.log"
 su -c "ps -A | grep tailscaled"
 su -c "ip -4 addr show tailscale0"
 ```
 
-日志里出现 `wgengine.NewUserspaceEngine` 之后的报错基本就是真实原因（TUN 权限、state 损坏等）。
-
-## 手动起停
-
-```sh
-su -c "pkill -f /data/adb/tailscale/bin/tailscaled"          # 停
-su -c "/data/adb/modules/demu_tailscaled/service.sh"          # 起（等同开机流程）
-```
-
 ## 注意
 
-- 默认 `--accept-dns=false`：Android 的 DNS 由 netd 管，tailscaled 写 `/etc/resolv.conf` 无效，
-  开了反而徒增报错。要用 MagicDNS 主机名就改成 `true` 并自行处理解析。
-- 节点身份在 `/data/adb/tailscale/tailscaled.state`，删掉等于退网，需要重新登录。
+- 默认 `--accept-dns=false`：Android 的 DNS 归 netd 管，tailscaled 写 `/etc/resolv.conf` 无效，
+  开了只徒增报错。要用 MagicDNS 主机名就改成 `true` 并自行处理解析。
+- 节点身份在 `/data/adb/tailscale/tailscaled.state`，删掉等于退网。
+- 内核被裁掉 TUN 时（日志报 `operation not permitted` / `no such device`），
+  把 `start.sh` 里的 `--tun=tailscale0` 换成 `--tun=userspace-networking`，走本地 SOCKS5 `127.0.0.1:1055`。

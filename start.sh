@@ -1,0 +1,65 @@
+#!/system/bin/sh
+# 拉起 tailscaled 一次，幂等。开机、手动重启、自动更新后重启，都走这里，
+# 保证参数只有一份，不会出现"更新脚本用一套参数、开机用另一套"的分叉。
+
+DATA_DIR=/data/adb/tailscale
+BIN=$DATA_DIR/bin/tailscaled
+STATE=$DATA_DIR/tailscaled.state
+SOCK=$DATA_DIR/tailscaled.sock
+LOG=$DATA_DIR/tailscaled.log
+IFACE=tailscale0
+PORT=41641
+
+# 日志超 512KB 滚动一次
+if [ -f "$LOG" ] && [ "$(wc -c < "$LOG")" -gt 524288 ]; then
+  mv -f "$LOG" "$LOG.old"
+fi
+
+# TUN 节点：Android 默认没有 /dev/net/tun，缺了 tailscaled 起来就崩
+mkdir -p /dev/net
+[ -c /dev/net/tun ] || mknod /dev/net/tun c 10 200
+chmod 0600 /dev/net/tun 2>/dev/null
+
+# 让 tailscale 命令免带 --socket
+mkdir -p /var/run/tailscale
+ln -sf "$SOCK" /var/run/tailscale/tailscaled.sock 2>/dev/null
+
+# 清掉上一轮残留（避免 socket 被占）
+pkill -f "$BIN" 2>/dev/null
+pkill tailscaled 2>/dev/null
+sleep 1
+
+[ -x "$BIN" ] || {
+  echo "[$(date '+%F %T')] 找不到可执行的 tailscaled，中止" >> "$LOG"
+  exit 1
+}
+
+echo "=== $(date '+%F %T') 启动 tailscaled $(cat $DATA_DIR/version 2>/dev/null) ===" >> "$LOG"
+
+if command -v setsid >/dev/null 2>&1; then
+  setsid "$BIN" \
+    --tun=$IFACE \
+    --state=$STATE \
+    --socket=$SOCK \
+    --port=$PORT \
+    --accept-dns=false \
+    --verbose=1 >> "$LOG" 2>&1 &
+else
+  "$BIN" \
+    --tun=$IFACE \
+    --state=$STATE \
+    --socket=$SOCK \
+    --port=$PORT \
+    --accept-dns=false \
+    --verbose=1 >> "$LOG" 2>&1 &
+fi
+
+sleep 3
+
+if pidof tailscaled >/dev/null 2>&1; then
+  echo "=== $(date '+%F %T') tailscaled 已在运行 ===" >> "$LOG"
+  exit 0
+fi
+
+echo "=== $(date '+%F %T') 启动失败，原因见 tailscaled.log 末尾 ===" >> "$LOG"
+exit 1

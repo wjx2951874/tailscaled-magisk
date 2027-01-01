@@ -1,0 +1,76 @@
+name: 跟进上游 Tailscale 版本
+
+# 每 6 小时查一次上游。上游发新版 → 这里自动交叉编译 arm64 → 发一个 release。
+# 手机端 tsupdater 每 6 小时查这里，有新版就自动换上，形成闭环。
+
+on:
+  schedule:
+    - cron: "23 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 取上游最新稳定 tag
+        id: up
+        run: |
+          TAG=$(curl -sSL --retry 3 --retry-delay 5 \
+            https://github.com/tailscale/tailscale/releases.atom \
+            | grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+' | head -1)
+          if [ -z "$TAG" ]; then
+            echo "::error::取不到上游版本号"
+            exit 1
+          fi
+          echo "上游最新：$TAG"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: 该版本是否已发过
+        id: dup
+        run: |
+          CODE=$(curl -s -o /dev/null -w '%{http_code}' \
+            -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
+            "https://api.github.com/repos/${{ github.repository }}/releases/tags/${{ steps.up.outputs.tag }}")
+          echo "已存在则跳过：HTTP $CODE"
+          echo "code=$CODE" >> "$GITHUB_OUTPUT"
+
+      - name: 安装 Go
+        if: steps.dup.outputs.code != '200'
+        uses: actions/setup-go@v5
+        with:
+          go-version: stable
+
+      - name: 交叉编译 linux/arm64
+        if: steps.dup.outputs.code != '200'
+        run: |
+          set -euo pipefail
+          export GOOS=linux GOARCH=arm64 CGO_ENABLED=0
+          TAG="${{ steps.up.outputs.tag }}"
+          mkdir -p "$RUNNER_TEMP/b" && cd "$RUNNER_TEMP/b"
+          go mod init b >/dev/null
+          go get "tailscale.com/cmd/tailscaled@$TAG"
+          go get "tailscale.com/cmd/tailscale@$TAG"
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          go build -trimpath -ldflags "-s -w" -o "$GITHUB_WORKSPACE/out/tailscaled" tailscale.com/cmd/tailscaled
+          go build -trimpath -ldflags "-s -w" -o "$GITHUB_WORKSPACE/out/tailscale" tailscale.com/cmd/tailscale
+          cd "$GITHUB_WORKSPACE/out"
+          sha256sum tailscaled tailscale > SHA256SUMS
+          cat SHA256SUMS
+          ls -lh
+
+      - name: 发布 release
+        if: steps.dup.outputs.code != '200'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.up.outputs.tag }}
+          name: tailscaled ${{ steps.up.outputs.tag }} (linux/arm64)
+          body: |
+            自动构建的 Android arm64 静态二进制（上游 ${{ steps.up.outputs.tag }}）。
+            模块内置的 tsupdater 会自己来取，一般人不用手动下载。
+          files: |
+            out/tailscaled
+            out/tailscale
+            out/SHA256SUMS
