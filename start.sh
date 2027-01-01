@@ -94,16 +94,30 @@ fi
   exit 1
 }
 
-# 运行形态：默认用户态模式。
-#   userspace：不建虚拟网卡，只在本机开 SOCKS5；安卓的路由规则完全插不上手，稳定、与 VPN 零冲突。
-#   tun：内核网卡，全局透明，但 tailscaled 自己打的流量标记会被安卓的 ip rule 判成不可达，
-#        在这台机（HyperOS + FlClash）上实测连不通，需要靠 routefix.sh 兜着试。
-# 想切换：su -c 'echo tun > /data/adb/tailscale/mode'，再跑一次 start.sh。
+# 运行形态：tun 为默认（全局透明，8888 这类端口直接可用），userspace 作为兜底。
+#   tun：建内核网卡 tailscale0，所有 App 的流量自动进隧道。
+#        但这台机上 tailscaled 自己 dial 带 0x80000 标记会超时（已实测：路由是对的），
+#        所以让它只连本机 demuproxy，真正的出网由 demuproxy 以普通身份完成。
+#   userspace：不建网卡，只开 SOCKS5 127.0.0.1:1055，需要 App 支持代理，但最稳。
+# 想切换：su -c 'echo userspace > /data/adb/tailscale/mode'，再跑一次 start.sh。
 RUN_MODE=$(cat "$DATA_DIR/mode" 2>/dev/null)
-[ -n "$RUN_MODE" ] || RUN_MODE=userspace
+[ -n "$RUN_MODE" ] || RUN_MODE=tun
 
 if [ "$RUN_MODE" = "tun" ]; then
   TUN_ARGS="--tun=$IFACE"
+  # 本机中继：tailscaled 的控制面只走 127.0.0.1:7899，避免带标记的直连被环境拦掉
+  if [ -x "$DATA_DIR/bin/demuproxy" ] && ! pidof demuproxy >/dev/null 2>&1; then
+    setsid "$DATA_DIR/bin/demuproxy" -listen 127.0.0.1:7899 >> "$LOG" 2>&1 &
+    sleep 1
+  fi
+  # 如果探测到了真实代理（FlClash），优先用它；否则用我们自己的中继
+  if [ "$MODE" = "proxy" ] && [ -n "$TS_PROXY" ]; then
+    export HTTPS_PROXY="$TS_PROXY" HTTP_PROXY="$TS_PROXY"
+    echo "=== $(date '+%F %T') tun 出口：$TS_PROXY ===" >> "$LOG"
+  else
+    export HTTPS_PROXY="http://127.0.0.1:7899" HTTP_PROXY="http://127.0.0.1:7899"
+    echo "=== $(date '+%F %T') tun 出口：本机中继 127.0.0.1:7899 ===" >> "$LOG"
+  fi
 else
   TUN_ARGS="--tun=userspace-networking --socks5-server=127.0.0.1:1055"
 fi

@@ -22,6 +22,7 @@ sh "$MODDIR/start.sh"
 # 否则 tailscaled 会抱着一条已经断的路一直重试，看着"活着"其实连不上。
 (
   fails=0
+  tun_miss=0
   while :; do
     sleep 60
     # demudns 是域名解析通道，掉了要立刻补，不然 tailscaled 会「活着但登不上」
@@ -44,6 +45,23 @@ sh "$MODDIR/start.sh"
       sh "$MODDIR/start.sh"
       fails=0
       continue
+    fi
+
+    # tun 模式看护：连续 3 轮都建不出 tailscale0，说明登录没成，自动退回用户态保证能用
+    if [ "$(cat "$DATA_DIR/mode" 2>/dev/null)" = "tun" ]; then
+      if ip -4 addr show tailscale0 2>/dev/null | grep -q 'inet 100\.'; then
+        tun_miss=0
+      else
+        tun_miss=$((tun_miss + 1))
+        echo "=== $(date '+%F %T') tun 模式还没建出网卡（第 $tun_miss 轮） ===" >> "$LOG"
+        if [ $tun_miss -ge 3 ]; then
+          echo userspace > "$DATA_DIR/mode"
+          echo "=== $(date '+%F %T') tun 连续 3 轮不成功，自动退回用户态模式 ===" >> "$LOG"
+          sh "$MODDIR/start.sh"
+          tun_miss=0
+          continue
+        fi
+      fi
     fi
 
     if pidof tailscaled >/dev/null 2>&1; then
