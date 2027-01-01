@@ -94,7 +94,21 @@ fi
   exit 1
 }
 
-echo "=== $(date '+%F %T') 启动 tailscaled $(cat $DATA_DIR/version 2>/dev/null) ===" >> "$LOG"
+# 运行形态：默认用户态模式。
+#   userspace：不建虚拟网卡，只在本机开 SOCKS5；安卓的路由规则完全插不上手，稳定、与 VPN 零冲突。
+#   tun：内核网卡，全局透明，但 tailscaled 自己打的流量标记会被安卓的 ip rule 判成不可达，
+#        在这台机（HyperOS + FlClash）上实测连不通，需要靠 routefix.sh 兜着试。
+# 想切换：su -c 'echo tun > /data/adb/tailscale/mode'，再跑一次 start.sh。
+RUN_MODE=$(cat "$DATA_DIR/mode" 2>/dev/null)
+[ -n "$RUN_MODE" ] || RUN_MODE=userspace
+
+if [ "$RUN_MODE" = "tun" ]; then
+  TUN_ARGS="--tun=$IFACE"
+else
+  TUN_ARGS="--tun=userspace-networking --socks5-server=127.0.0.1:1055"
+fi
+
+echo "=== $(date '+%F %T') 启动 tailscaled $(cat $DATA_DIR/version 2>/dev/null)（$RUN_MODE） ===" >> "$LOG"
 if pidof demudns >/dev/null 2>&1; then DNS_PX=在跑; else DNS_PX=未跑; fi
 echo "=== $(date '+%F %T') DNS：demudns $DNS_PX ===" >> "$LOG"
 case "$MODE" in
@@ -105,14 +119,14 @@ esac
 
 if command -v setsid >/dev/null 2>&1; then
   setsid "$BIN" \
-    --tun=$IFACE \
+    $TUN_ARGS \
     --state=$STATE \
     --socket=$SOCK \
     --port=$PORT \
     --verbose=1 >> "$LOG" 2>&1 &
 else
   "$BIN" \
-    --tun=$IFACE \
+    $TUN_ARGS \
     --state=$STATE \
     --socket=$SOCK \
     --port=$PORT \
@@ -122,6 +136,8 @@ fi
 sleep 3
 
 if pidof tailscaled >/dev/null 2>&1; then
+  # tun 模式下补一次路由修正（用户态模式不需要，它不碰路由）
+  [ "$RUN_MODE" = "tun" ] && [ -f "$D/routefix.sh" ] && sh "$D/routefix.sh" >/dev/null 2>&1
   echo "=== $(date '+%F %T') tailscaled 已在运行 ===" >> "$LOG"
   exit 0
 fi
