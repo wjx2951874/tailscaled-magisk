@@ -1,4 +1,3 @@
-bin/tailscaled
-bin/tailscale
-bin/tsupdater
+build/
 *.zip
+rel/

@@ -94,14 +94,15 @@ fi
   exit 1
 }
 
-# 运行形态：tun 为默认（全局透明，8888 这类端口直接可用），userspace 作为兜底。
-#   tun：建内核网卡 tailscale0，所有 App 的流量自动进隧道。
-#        但这台机上 tailscaled 自己 dial 带 0x80000 标记会超时（已实测：路由是对的），
-#        所以让它只连本机 demuproxy，真正的出网由 demuproxy 以普通身份完成。
-#   userspace：不建网卡，只开 SOCKS5 127.0.0.1:1055，需要 App 支持代理，但最稳。
-# 想切换：su -c 'echo userspace > /data/adb/tailscale/mode'，再跑一次 start.sh。
+# 运行形态，默认 userspace。这是发布版的选择：稳、不接管任何流量。
+#   userspace：不建网卡，只开 SOCKS5 127.0.0.1:1055，需要 App 支持代理，但最稳、零风险。
+#   tun：建内核网卡 tailscale0，所有 App 流量自动进隧道，免配置。
+#        实测在某些 ROM 上 tailscaled 自己 dial 带 0x80000 标记会超时（路由本身是对的），
+#        因此 tun 形态下让它只连本机 demuproxy，真正的出网由普通身份进程完成。
+#        仍建议自己确认能用再切：tun 起不来会把整机流量吸进死隧道。
+# 想切换：su -c 'echo tun > /data/adb/tailscale/mode'，再跑一次 start.sh。
 RUN_MODE=$(cat "$DATA_DIR/mode" 2>/dev/null)
-[ -n "$RUN_MODE" ] || RUN_MODE=tun
+[ -n "$RUN_MODE" ] || RUN_MODE=userspace
 
 if [ "$RUN_MODE" = "tun" ]; then
   TUN_ARGS="--tun=$IFACE"
@@ -153,6 +154,26 @@ if pidof tailscaled >/dev/null 2>&1; then
   # tun 模式下补一次路由修正（用户态模式不需要，它不碰路由）
   [ "$RUN_MODE" = "tun" ] && [ -f "$D/routefix.sh" ] && sh "$D/routefix.sh" >/dev/null 2>&1
   echo "=== $(date '+%F %T') tailscaled 已在运行 ===" >> "$LOG"
+
+  # tun 模式 45 秒看门狗：网卡没拿到 100.x 说明隧道没连上，
+  # 此时全机流量都指着一条死隧道，必须立刻退回用户态，绝不能让它挂着。
+  if [ "$RUN_MODE" = "tun" ] && [ -z "$DEMU_NO_FALLBACK" ]; then
+    i=0; OK=0
+    while [ $i -lt 9 ]; do
+      if ip -4 addr show "$IFACE" 2>/dev/null | grep -q 'inet 100\.'; then OK=1; break; fi
+      sleep 5
+      i=$((i + 1))
+    done
+    if [ $OK -eq 0 ]; then
+      echo "=== $(date '+%F %T') tun 45 秒未拿到地址，自动退回用户态 ===" >> "$LOG"
+      echo userspace > "$DATA_DIR/mode"
+      P=$(pidof tailscaled 2>/dev/null); [ -n "$P" ] && kill -9 $P
+      sleep 2
+      DEMU_NO_FALLBACK=1 sh "$0"
+      exit 0
+    fi
+    echo "=== $(date '+%F %T') tun 已就绪" >> "$LOG"
+  fi
   exit 0
 fi
 

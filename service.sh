@@ -54,9 +54,9 @@ sh "$MODDIR/start.sh"
       else
         tun_miss=$((tun_miss + 1))
         echo "=== $(date '+%F %T') tun 模式还没建出网卡（第 $tun_miss 轮） ===" >> "$LOG"
-        if [ $tun_miss -ge 3 ]; then
+        if [ $tun_miss -ge 2 ]; then
           echo userspace > "$DATA_DIR/mode"
-          echo "=== $(date '+%F %T') tun 连续 3 轮不成功，自动退回用户态模式 ===" >> "$LOG"
+          echo "=== $(date '+%F %T') tun 连续两轮不成功，自动退回用户态模式 ===" >> "$LOG"
           sh "$MODDIR/start.sh"
           tun_miss=0
           continue

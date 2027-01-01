@@ -1,137 +1,116 @@
-# Demu Tailscaled（Magisk 模块）
+# Demu Tailscaled
 
-在已 root 的 Android 上让 `tailscaled` 以 root 守护进程方式常驻，**直接占用内核 TUN**，
-不注册 VpnService，因此**不占用系统唯一的 VPN 通道**——Clash、别的 VPN、热点能同时用。
+在已 root 的 Android 设备上常驻一个 `tailscaled`，**不占用系统 VPN 通道**，可以和 Clash 一类的代理 App 共存。
 
-内置自动更新：**每 6 小时**对照上游 Tailscale，有新稳定版就自己换上。
+> 非官方项目。与 Tailscale Inc. 无隶属关系，只是打包了它的开源客户端。
 
-## 相对 anasfanani/magisk-tailscaled 改了什么
+## 它和同类模块的区别
 
-| 问题 | 上一代 | 本版 |
-| --- | --- | --- |
-| 启动失败无提示 | `start.sh` 把输出全扔 `/dev/null` | 全量写 `/data/adb/tailscale/tailscaled.log` |
-| 手工建模块目录不挂载 | —— | 正规 zip，走 `magisk --install-module` |
-| 没有 `/dev/net/tun` | 未处理，起来就崩 | `post-fs-data.sh` + `start.sh` 两处 `mknod` |
-| 进程挂了不自恢复 | 无守护 | 60 秒心跳重拉，连续 5 次退避 5 分钟 |
-| 卸载 `rm -rf` 掉节点身份 | 踩过 | 卸载只 `pkill`，state 永久保留 |
-| 安装时现下 GitHub 二进制 | 国内卡 0% | 二进制打进 zip，不联网装 |
-| 上游长期不更新 | 停在 v2.0.0.1 | 云端 CI 每 6 小时跟版 + 手机端每 6 小时自更新 |
+| | 本项目 | 常见老模块 |
+|---|---|---|
+| 跟随上游 | GitHub Actions 每 6 小时检查一次上游 release，有新稳定版自动交叉编译、发版，手机端自动更新 | 二进制常年停在旧版本 |
+| 掉线自愈 | 心跳看护，进程没了重拉，出口线路变了按新线路重启 | 无 |
+| 卸载 | 保留节点身份，重装不用重新登录 | 常见直接 `rm -rf` 把身份删掉 |
+| VPN 通道 | 不申请 VpnService，系统 VPN 留给别的 App | 部分实现会抢占 |
 
+## 环境要求
 
-## 一条命令装好
-
-在 Termux 里整段粘贴（heredoc，不用管引号转义）：
-
-```sh
-su -c 'sh -s' <<'SCRIPT'
-<把仓库里的 onekey.sh 整段粘进来>
-SCRIPT
-```
-
-或者下载 onekey.sh 到手机后：`su -c 'sh /sdcard/Download/onekey.sh'`。
-
-脚本五步：备份节点身份 → 下载（curl / Magisk busybox wget 自动挑）→ sha256 校验 →
-清掉旧的开源模块（不碰 `/data/adb/tailscale`）→ 安装并立刻试跑一次。
-
-当前包 sha256：`4a2a15fe81d4444f0052d1d322750487a0a4972e377d740b91f91fca2078dcaa`，20910412 字节。
-
-## 自动更新是怎么闭环的
-
-```
-GitHub Actions（每 6 小时）
-  查 tailscale/tailscale 的 releases.atom → 拿最新稳定 tag
-  该 tag 没发过 → 交叉编译 linux/arm64 → 发布 release（tailscaled / tailscale / SHA256SUMS）
-        ↓
-手机端 tsupdater（每 6 小时）
-  查最新 tag → 跟本地 /data/adb/tailscale/version 比对
-  有新版 → 下载（直连失败自动切 3 个镜像）→ sha256 校验 → 原子替换 → 重启守护
-```
-
-- 手动更新一次：`su -c '/data/adb/tailscale/bin/tsupdater -force'`
-- 只看有没有新版：`su -c '/data/adb/tailscale/bin/tsupdater -check'`
-- 更新日志：`/data/adb/tailscale/update.log`
-
-tsupdater 是自己写的 Go 静态二进制，只用标准库，不依赖 curl / wget（Android 系统里通常没有这两个）。
-
-## 目录
-
-```
-module.prop            模块信息
-customize.sh           安装：三个二进制落地 /data/adb/tailscale/bin，写 version，建软链
-post-fs-data.sh        开机早期：造 /dev/net/tun，铺 socket 软链
-start.sh               拉起 tailscaled（幂等，开机/手动/更新后都走它）
-service.sh             开机后期：等 boot_completed → start.sh → 心跳 + 定时更新
-uninstall.sh           卸载：只 pkill，不删 state
-updater/               tsupdater 源码（Go，仅标准库）
-.github/workflows/     上游发新版就自动编译发布
-bin/                   打包时放入的 arm64 静态二进制
-```
+- 已 root：**KernelSU** 或 **Magisk**
+- Android 12 及以上（未在更低版本验证）
+- 已实测机型：**REDMI Note 12 Turbo / HyperOS + KernelSU**
+  其他 ROM 未验证，若 `tun` 形态有问题请按下面的回退方式处理
 
 ## 安装
 
-```sh
-su -c "magisk --install-module /sdcard/Download/demu-tailscaled-v1.106.8.zip"
-# 或 Magisk App → 模块 → 从本地安装
-```
-
-重启后：
+把 release 里的 zip 用 KernelSU/Magisk 管理器安装，或命令行：
 
 ```sh
-su -c "tailscale status"     # 已软链到 /system/bin，不用敲全路径
-su -c "tailscale up"         # 只有没有旧 state 时才需要，会打印登录链接
+su -c 'ksud module install /sdcard/Download/demu-tailscaled.zip'
 ```
 
-## 排查
+安装后**重启一次**才生效（KernelSU/Magisk 都是先放进 `modules_update`，重启才挂载）。
+
+重启后登录一次：
 
 ```sh
-su -c "cat /data/adb/tailscale/tailscaled.log"
-su -c "cat /data/adb/tailscale/update.log"
-su -c "ps -A | grep tailscaled"
-su -c "ip -4 addr show tailscale0"
+su -c '/data/adb/tailscale/bin/tailscale --socket=/data/adb/tailscale/tailscaled.sock login'
 ```
 
-## 注意
+它会打印一个 `https://login.tailscale.com/a/...` 链接，浏览器打开授权即可。之后身份存在 `tailscaled.state` 里，不会再问。
 
-- DNS 由 netd 管，tailscaled 写 `/etc/resolv.conf` 无效。想要安静一点就登录后执行一次
-  `tailscale set --accept-dns=false`（这是客户端偏好，不是守护进程参数，写进 `start.sh` 会直接启动失败）。
-- 节点身份在 `/data/adb/tailscale/tailscaled.state`，删掉等于退网。
-- 内核被裁掉 TUN 时（日志报 `operation not permitted` / `no such device`），
-  把 `start.sh` 里的 `--tun=tailscale0` 换成 `--tun=userspace-networking`，走本地 SOCKS5 `127.0.0.1:1055`。
+## 两种运行形态
 
-## 为什么要自带 /etc/resolv.conf（v5 新增）
+默认是 `userspace`，最稳。
 
-安卓的域名解析由 netd 管，系统里**没有** `/etc/resolv.conf` 这个文件。而 Go 写的程序（`tailscaled`、`tsupdater`）解析域名只认它，缺了就会退到 `127.0.0.1:53`，直接被拒：
+- **userspace**：只在本机开一个 SOCKS5（`127.0.0.1:1055`），不建网卡、不碰路由。
+  缺点是需要用它的 App 支持填代理，例如浏览器、curl。
+- **tun**：建内核网卡 `tailscale0`，所有 App 流量自动进隧道，免配置。
+  缺点是在部分 ROM 上 `tailscaled` 自身出站会被系统丢弃（连接带特殊标记），
+  本模块用本机中继 `demuproxy` 绕开；但如果隧道最终没连上，全机流量会被吸进死隧道。
 
+切换方式（改完执行一次 `start.sh` 或重启手机）：
+
+```sh
+su -c 'echo tun > /data/adb/tailscale/mode'          # 切 tun
+su -c 'echo userspace > /data/adb/tailscale/mode'    # 切回 userspace
 ```
-failed to resolve "controlplane.tailscale.com": ... connection refused
-"You are logged out. The last login error was: fetch control key ..."
+
+**安全阀**：切到 `tun` 后，模块会在 45 秒内检查是否拿到 `100.x` 地址，没拿到就自动退回
+`userspace` 并重启，不会让你一直断网。
+
+## 让别的设备访问手机上的端口
+
+`tun` 形态下，本机监听 `0.0.0.0:<端口>` 的服务，同 tailnet 的其他设备可直接访问
+`http://<本机 tailnet IP>:<端口>`。注意监听地址不能是 `127.0.0.1`，那只有本机能连。
+
+节点名默认取系统 hostname，可能显示成 `localhost-0`。改名：
+
+```sh
+su -c '/data/adb/tailscale/bin/tailscale --socket=/data/adb/tailscale/tailscaled.sock set --hostname=my-phone-module'
 ```
 
-表现就是：进程在跑、`tailscaled0` 却没地址、永远未登录。模块现在把 `system/etc/resolv.conf` 带进 zip，开机时由 Magisk/KernelSU 的 overlay 铺到 `/etc/resolv.conf`（只影响 Go 程序，安卓自身与所有 App 的 DNS 走 netd，不受影响）。`start.sh` 里还有一层兜底：文件不存在就现场写一次，并在日志里打印 `=== DNS 上游：N 个 ===` 便于自检。
+节点名只能用小写字母、数字和连字符。
 
-另外 `start.sh` 现在会 `export HOME=/data/adb/tailscale`，避免 tailscaled 往只读的 `/.cache` 写日志缓存。
+## 排障
 
-## v6：为什么改成自带 DNS 转发器（demudns）
+日志在 `/data/adb/tailscale/tailscaled.log`，自动更新日志也在同一份里。
 
-v5 试过用模块的 `system/etc/resolv.conf` 让 overlay 铺到 `/etc/resolv.conf`，实测在部分 KernelSU + HyperOS 组合上**不生效**（文件在模块目录里躺着，`/etc/resolv.conf` 依旧不存在），而且根分区只读，脚本也写不进去。
+| 现象 | 先看这里 |
+|---|---|
+| 装了没反应 | 是否重启过；`ls /data/adb/modules/demu_tailscaled` 是否存在 |
+| 连不上、一直 retry | 日志里搜 `unreachable`（路由问题）或 `deadline`（连接超时） |
+| 手机上不了网 | `cat /data/adb/tailscale/mode`，若是 `tun` 先切回 `userspace` |
+| 找不到服务名或 IP | `tailscale status`，确认已登录、节点在线 |
 
-于是换了个不依赖系统文件的办法：Go 在没有 `/etc/resolv.conf` 时会把查询发到 `127.0.0.1:53`（`net/dnsconfig.go` 的 `defaultNS`）。模块现在自带 `bin/demudns`——一个几十行的静态 Go 程序，占住 `127.0.0.1:53` 和 `[::1]:53`，把查询转给 223.5.5.5 / 119.29.29.29 / 114.114.114.114。
+一条命令导出诊断信息（贴给维护者时用）：
 
-好处是：`tailscaled` 和 `tsupdater` 都是 Go 程序，全自动受益；不写任何系统文件；不影响安卓自身和 App 的 DNS（它们走 netd）。`start.sh` 开机拉起它，`service.sh` 心跳每 60 秒补一次，`uninstall.sh` 里一并 pkill。
+```sh
+su -c 'D=/data/adb/tailscale; echo "[模式]$(cat $D/mode)"; echo "[pid]$(pidof tailscaled)"; ip -4 addr show tailscale0 2>/dev/null | grep inet; netstat -ltn 2>/dev/null | grep -E "1055|7899"; tail -20 $D/tailscaled.log'
+```
 
-自检日志里现在能看到 `=== DNS：resolv.conf 0 个上游，demudns 在跑 ===` 这一行。
+## 卸载
 
-## v7：CA 根证书 + 屏蔽 IPv6
+正常卸载会**保留** `/data/adb/tailscale`，节点身份和登录状态不丢，重装继续用。
 
-真机上接着冒出两个错：
+想彻底清掉（会丢身份，需要重新登录）：
 
-1. `dial tcp [2606:b740:49::103]:443: connect: network is unreachable` —— DNS 现在通了，但返回了 IPv6，程序优先去拨，移动网络没 IPv6 通路。→ `demudns` 加了 `-noaaaa`（默认开），对 AAAA 查询直接回空答案，只让程序走 IPv4。
-2. `tls: failed to verify certificate: x509: certificate signed by unknown authority` —— 安卓的 Go 程序读不到系统根证书。→ 模块自带 `cacert.pem`（Mozilla 干净版，已剔除构建机出口代理的私有 CA），安装时落到 `/data/adb/tailscale/cacert.pem`，`start.sh` 与 `service.sh` 都用 `SSL_CERT_FILE` 指过去。
+```sh
+su -c 'rm -rf /data/adb/tailscale'
+```
 
-## v8：让 tailscaled 只走本机代理端口
+## 文件说明
 
-国内直连 `controlplane.tailscale.com` 会被 DNS 污染（解析到 `192.200.0.x` 这类假地址，且每次还变）并被阻断，而手机上其他 App 能上网是因为走了 Clash 的 VPN。
+| 路径 | 作用 |
+|---|---|
+| `/data/adb/tailscale/bin/tailscaled` | 守护进程本体 |
+| `/data/adb/tailscale/bin/tailscale` | 命令行 |
+| `/data/adb/tailscale/bin/demuproxy` | tun 形态下的本机出网中继（仅监听 127.0.0.1） |
+| `/data/adb/tailscale/bin/demudns` | 安卓没有 `/etc/resolv.conf` 时的 DNS 转发器 |
+| `/data/adb/tailscale/bin/tsupdater` | 自动更新 |
+| `/data/adb/tailscale/tailscaled.state` | 节点身份，别删 |
 
-所以 `start.sh` 现在会自动探测本机代理端口（常见 7890/7891/7897/7893/2080 的 HTTP 口，以及 1080/10809 的 SOCKS 口），探测方式是用 curl 通过该端口访问控制服务器，返回 2xx/3xx/4xx 即认定可用，结果写进 `/data/adb/tailscale/proxy.conf`，之后每次开机直接复用。找到后给 tailscaled 设 `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`——它只连本机端口，域名由 Clash 那边解析出海，**系统 VPN 通道完全不占**。
+## 许可
 
-代理没探到时，回落到 demudns + 直连（会失败，但日志里 `代理：没探到` 一行能一眼看出原因）。
+本项目代码 MIT，见 `LICENSE`。
+分发的 `tailscaled`/`tailscale` 源自 Tailscale Inc. 的 BSD-3-Clause 开源项目，声明与原文见 `LICENSES/`。
+构建方式见 `.github/workflows/build-release.yml`。
