@@ -20,11 +20,15 @@ fi
 
 for f in tailscaled tailscale tsupdater; do
   [ -f "$MODPATH/bin/$f" ] || continue
-  if [ -f "$BIN_DIR/$f" ]; then
-    cp -f "$BIN_DIR/$f" "$BIN_DIR/$f.bak"
+  dst="$BIN_DIR/$f"
+  if [ -e "$dst" ] || [ -L "$dst" ]; then
+    # 旧模块把 tailscale 做成了指向 tailscaled 的软链，直接 cp -f 会顺着链写坏被指的文件，
+    # 所以先按真实内容备份（-L 跟随链），再删掉这个入口，最后落新文件。
+    [ -f "$dst" ] && cp -Lf "$dst" "$dst.bak"
+    rm -f "$dst"
   fi
-  cp -f "$MODPATH/bin/$f" "$BIN_DIR/$f"
-  chmod 0755 "$BIN_DIR/$f"
+  cp -f "$MODPATH/bin/$f" "$dst"
+  chmod 0755 "$dst"
   ui_print "- 落地 $BIN_DIR/$f"
 done
 
