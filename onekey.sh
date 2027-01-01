@@ -41,19 +41,41 @@ else
 fi
 
 echo "[5/5] 安装"
-MAGISK_BIN=$(command -v magisk)
-[ -z "$MAGISK_BIN" ] && MAGISK_BIN=/data/adb/magisk/magisk
-"$MAGISK_BIN" --install-module "$O"
-
-echo "--- 立刻试跑一次（不用等重启）---"
-sh /data/adb/modules/demu_tailscaled/start.sh >/dev/null 2>&1
-sleep 2
-if pidof tailscaled >/dev/null 2>&1; then
-  echo "OK 进程在跑：$(pidof tailscaled)"
-  echo "--- ip ---"
-  ip -4 addr show tailscale0 2>/dev/null | head -3
+if [ -x /data/adb/magisk/magisk ]; then
+  echo "     安装器：Magisk"
+  /data/adb/magisk/magisk --install-module "$O"
+elif [ -x /data/adb/ksu/bin/ksud ]; then
+  echo "     安装器：KernelSU"
+  /data/adb/ksu/bin/ksud module install "$O"
+elif command -v ksud >/dev/null 2>&1; then
+  echo "     安装器：KernelSU"
+  ksud module install "$O"
+elif [ -x /data/adb/ap/bin/apd ]; then
+  echo "     APatch：请到 APatch App 里从本地安装 $O"
 else
-  echo "没起来，最近日志："
-  tail -n 25 /data/adb/tailscale/tailscaled.log 2>/dev/null
+  echo "     出错：没找到安装器"; ls -l /data/adb; exit 1
 fi
-echo "--- 完成。重启后开机自启生效，状态随时看：su -c 'tail -30 /data/adb/tailscale/tailscaled.log' ---"
+
+# 模块是重启后才挂载到 /data/adb/modules 的，所以这里不走模块脚本，
+# 直接用 customize.sh 已经落地的二进制试一次，验证 TUN 能不能建起来。
+echo "--- 试跑一次（不依赖模块挂载）---"
+if [ -x "$DATA/bin/tailscaled" ]; then
+  mkdir -p /dev/net
+  [ -c /dev/net/tun ] || mknod /dev/net/tun c 10 200
+  setsid "$DATA/bin/tailscaled" --tun=tailscale0 --state="$DATA/tailscaled.state" \
+    --socket="$DATA/tailscaled.sock" --port=41641 --accept-dns=false --verbose=1 \
+    > "$DATA/manual.log" 2>&1 &
+  sleep 6
+  if pidof tailscaled >/dev/null 2>&1; then
+    echo "     OK 进程在跑：$(pidof tailscaled)"
+    ip -4 addr show tailscale0 2>/dev/null | head -3
+    pkill -f "$DATA/bin/tailscaled" 2>/dev/null
+    echo "     （试跑进程已停，重启后由模块托管）"
+  else
+    echo "     没起来，日志："
+    tail -n 25 "$DATA/manual.log" 2>/dev/null
+  fi
+else
+  echo "     $DATA/bin/tailscaled 不在，说明 customize.sh 没跑成功，重启后看模块目录"
+fi
+echo "--- 完事。重启后模块才生效，验证：su -c 'pidof tailscaled; tail -20 /data/adb/tailscale/tailscaled.log' ---"
