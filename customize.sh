@@ -18,7 +18,7 @@ else
   ui_print "- 没有节点身份，重启后执行一次 tailscale up 登录"
 fi
 
-for f in tailscaled tailscale tsupdater; do
+for f in tailscaled tailscale tsupdater demudns; do
   [ -f "$MODPATH/bin/$f" ] || continue
   dst="$BIN_DIR/$f"
   if [ -e "$dst" ] || [ -L "$dst" ]; then

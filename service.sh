@@ -20,6 +20,13 @@ sh "$MODDIR/start.sh"
   fails=0
   while :; do
     sleep 60
+    # demudns 是 tailscaled 的域名解析通道，掉了要立刻补，不然 tailscaled 会「活着但登不上」
+    if [ -x /data/adb/tailscale/bin/demudns ] && ! pidof demudns >/dev/null 2>&1; then
+      if ! grep -q '^nameserver' /etc/resolv.conf 2>/dev/null; then
+        echo "=== $(date '+%F %T') demudns 不在，补起来 ===" >> "$LOG"
+        setsid /data/adb/tailscale/bin/demudns -listen 127.0.0.1:53,[::1]:53 >> "$LOG" 2>&1 &
+      fi
+    fi
     if pidof tailscaled >/dev/null 2>&1; then
       fails=0
       continue

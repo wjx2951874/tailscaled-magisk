@@ -14,12 +14,16 @@ PORT=41641
 # 它就去写根目录的 /.cache（只读），日志里会刷一堆 read-only file system。
 export HOME="$DATA_DIR"
 
-# 安卓没有 /etc/resolv.conf，而 Go 写的程序查域名只认这个文件。
-# 缺了它 tailscaled 解析不了 controlplane.tailscale.com，永远停在「未登录」。
-# 模块自带的 system/etc/resolv.conf 会在开机时 overlay 到这个位置；
-# 万一 overlay 没生效（个别内核不支持），这里再兜一次底并如实记日志。
+# 安卓没有 /etc/resolv.conf，而 Go 写的程序（tailscaled、tsupdater）查域名只认这个文件。
+# 文件不存在时 Go 会退回问 127.0.0.1:53（见 net/dnsconfig.go 的 defaultNS），
+# 所以这里让 demudns 占住 127.0.0.1:53，把查询转给国内公共 DNS。
+# 个别 ROM 能让模块的 system/etc/resolv.conf 生效，那就优先用文件，两者不冲突。
+DNS_BIN=$DATA_DIR/bin/demudns
 if ! grep -q '^nameserver' /etc/resolv.conf 2>/dev/null; then
-  printf 'nameserver 223.5.5.5\nnameserver 119.29.29.29\nnameserver 114.114.114.114\n' > /etc/resolv.conf 2>/dev/null
+  if [ -x "$DNS_BIN" ] && ! pidof demudns >/dev/null 2>&1; then
+    setsid "$DNS_BIN" -listen 127.0.0.1:53,[::1]:53 >> "$LOG" 2>&1 &
+    sleep 1
+  fi
 fi
 
 # 日志超 512KB 滚动一次
@@ -47,7 +51,9 @@ sleep 1
 }
 
 echo "=== $(date '+%F %T') 启动 tailscaled $(cat $DATA_DIR/version 2>/dev/null) ===" >> "$LOG"
-echo "=== DNS 上游：$(grep -c '^nameserver' /etc/resolv.conf 2>/dev/null || echo 0) 个（/etc/resolv.conf）===" >> "$LOG"
+DNS_NS=$(grep -c '^nameserver' /etc/resolv.conf 2>/dev/null || echo 0)
+if pidof demudns >/dev/null 2>&1; then DNS_PX=在跑; else DNS_PX=未跑; fi
+echo "=== $(date '+%F %T') DNS：resolv.conf $DNS_NS 个上游，demudns $DNS_PX ===" >> "$LOG"
 
 if command -v setsid >/dev/null 2>&1; then
   setsid "$BIN" \

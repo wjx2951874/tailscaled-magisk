@@ -110,3 +110,13 @@ failed to resolve "controlplane.tailscale.com": ... connection refused
 表现就是：进程在跑、`tailscaled0` 却没地址、永远未登录。模块现在把 `system/etc/resolv.conf` 带进 zip，开机时由 Magisk/KernelSU 的 overlay 铺到 `/etc/resolv.conf`（只影响 Go 程序，安卓自身与所有 App 的 DNS 走 netd，不受影响）。`start.sh` 里还有一层兜底：文件不存在就现场写一次，并在日志里打印 `=== DNS 上游：N 个 ===` 便于自检。
 
 另外 `start.sh` 现在会 `export HOME=/data/adb/tailscale`，避免 tailscaled 往只读的 `/.cache` 写日志缓存。
+
+## v6：为什么改成自带 DNS 转发器（demudns）
+
+v5 试过用模块的 `system/etc/resolv.conf` 让 overlay 铺到 `/etc/resolv.conf`，实测在部分 KernelSU + HyperOS 组合上**不生效**（文件在模块目录里躺着，`/etc/resolv.conf` 依旧不存在），而且根分区只读，脚本也写不进去。
+
+于是换了个不依赖系统文件的办法：Go 在没有 `/etc/resolv.conf` 时会把查询发到 `127.0.0.1:53`（`net/dnsconfig.go` 的 `defaultNS`）。模块现在自带 `bin/demudns`——一个几十行的静态 Go 程序，占住 `127.0.0.1:53` 和 `[::1]:53`，把查询转给 223.5.5.5 / 119.29.29.29 / 114.114.114.114。
+
+好处是：`tailscaled` 和 `tsupdater` 都是 Go 程序，全自动受益；不写任何系统文件；不影响安卓自身和 App 的 DNS（它们走 netd）。`start.sh` 开机拉起它，`service.sh` 心跳每 60 秒补一次，`uninstall.sh` 里一并 pkill。
+
+自检日志里现在能看到 `=== DNS：resolv.conf 0 个上游，demudns 在跑 ===` 这一行。
