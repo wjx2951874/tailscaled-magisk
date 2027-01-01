@@ -34,6 +34,14 @@ done
 
 echo "$VERSION" > "$DATA_DIR/version"
 
+# CA 根证书：安卓上 Go 程序读不到系统根证书，HTTPS 一律报 unknown authority
+if [ -f "$MODPATH/cacert.pem" ]; then
+  cp -f "$MODPATH/cacert.pem" "$DATA_DIR/cacert.pem"
+  chmod 0644 "$DATA_DIR/cacert.pem"
+  rm -f "$MODPATH/cacert.pem"
+  ui_print "- 落地 CA 根证书（Mozilla 干净版，不含私有 CA）"
+fi
+
 # 装完把 zip 里的二进制副本删掉，模块目录只留脚本，省 50MB
 rm -rf "$MODPATH/bin"
 

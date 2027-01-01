@@ -20,13 +20,16 @@ import (
 var (
 	upstreams []string
 	logger    *log.Logger
+	noAAAA    bool
 )
 
 func main() {
 	listen := flag.String("listen", "127.0.0.1:53,[::1]:53", "监听地址，逗号分隔")
 	up := flag.String("upstream", "223.5.5.5:53,119.29.29.29:53,114.114.114.114:53", "上游 DNS，逗号分隔")
 	logFile := flag.String("log", "", "日志文件，留空则只输出到 stdout")
+	na := flag.Bool("noaaaa", true, "对 AAAA 查询直接回空答案（安卓/移动网络多数没有可用 IPv6，留着会让程序先撞 IPv6 再超时）")
 	flag.Parse()
+	noAAAA = *na
 
 	for _, s := range strings.Split(*up, ",") {
 		if s = strings.TrimSpace(s); s != "" {
@@ -79,6 +82,43 @@ func main() {
 	select {}
 }
 
+// 只保留 A 记录：查询类型是 AAAA 时直接回一个「没有任何记录」的答案。
+// 移动网络普遍没有可用 IPv6，而 Go 的解析器会同时问 A 和 AAAA，
+// 拿到 IPv6 就会优先去拨，结果是 network is unreachable。
+func emptyAAAA(q []byte) []byte {
+	if len(q) < 12 {
+		return nil
+	}
+	off := 12
+	for off < len(q) {
+		l := int(q[off])
+		if l == 0 {
+			off++
+			break
+		}
+		if l&0xC0 == 0xC0 { // 压缩指针
+			off += 2
+			break
+		}
+		off += 1 + l
+	}
+	if off+4 > len(q) {
+		return nil
+	}
+	if int(q[off])<<8|int(q[off+1]) != 28 { // 28 = AAAA
+		return nil
+	}
+	end := off + 4
+	resp := make([]byte, end)
+	copy(resp, q[:end])
+	resp[2] = 0x81 // QR=1, RD=1
+	resp[3] = 0x80 // RA=1, RCODE=NOERROR
+	resp[6], resp[7] = 0, 0
+	resp[8], resp[9] = 0, 0
+	resp[10], resp[11] = 0, 0
+	return resp
+}
+
 func serveUDP(pc *net.UDPConn) {
 	buf := make([]byte, 4096)
 	for {
@@ -88,6 +128,12 @@ func serveUDP(pc *net.UDPConn) {
 		}
 		q := make([]byte, n)
 		copy(q, buf[:n])
+		if noAAAA {
+			if r := emptyAAAA(q); r != nil {
+				pc.WriteToUDP(r, raddr)
+				continue
+			}
+		}
 		go func(q []byte, raddr *net.UDPAddr) {
 			if r := forwardUDP(q); r != nil {
 				pc.WriteToUDP(r, raddr)
@@ -143,6 +189,18 @@ func handleTCP(c net.Conn) {
 		msg := make([]byte, n)
 		if _, err := io.ReadFull(c, msg); err != nil {
 			return
+		}
+		if noAAAA {
+			if r := emptyAAAA(msg); r != nil {
+				out := make([]byte, 2+len(r))
+				out[0] = byte(len(r) >> 8)
+				out[1] = byte(len(r))
+				copy(out[2:], r)
+				if _, err := c.Write(out); err != nil {
+					return
+				}
+				continue
+			}
 		}
 		reply := forwardTCP(msg)
 		if reply == nil {

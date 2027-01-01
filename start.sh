@@ -14,6 +14,10 @@ PORT=41641
 # 它就去写根目录的 /.cache（只读），日志里会刷一堆 read-only file system。
 export HOME="$DATA_DIR"
 
+# 安卓上的 Go 程序找不到系统 CA 根证书，HTTPS 会报 certificate signed by unknown authority。
+# 模块自带一份干净的 Mozilla 根证书（不含任何代理/私有 CA），用 SSL_CERT_FILE 指过去。
+[ -f "$DATA_DIR/cacert.pem" ] && export SSL_CERT_FILE="$DATA_DIR/cacert.pem"
+
 # 安卓没有 /etc/resolv.conf，而 Go 写的程序（tailscaled、tsupdater）查域名只认这个文件。
 # 文件不存在时 Go 会退回问 127.0.0.1:53（见 net/dnsconfig.go 的 defaultNS），
 # 所以这里让 demudns 占住 127.0.0.1:53，把查询转给国内公共 DNS。

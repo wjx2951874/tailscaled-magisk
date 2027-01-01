@@ -120,3 +120,10 @@ v5 试过用模块的 `system/etc/resolv.conf` 让 overlay 铺到 `/etc/resolv.c
 好处是：`tailscaled` 和 `tsupdater` 都是 Go 程序，全自动受益；不写任何系统文件；不影响安卓自身和 App 的 DNS（它们走 netd）。`start.sh` 开机拉起它，`service.sh` 心跳每 60 秒补一次，`uninstall.sh` 里一并 pkill。
 
 自检日志里现在能看到 `=== DNS：resolv.conf 0 个上游，demudns 在跑 ===` 这一行。
+
+## v7：CA 根证书 + 屏蔽 IPv6
+
+真机上接着冒出两个错：
+
+1. `dial tcp [2606:b740:49::103]:443: connect: network is unreachable` —— DNS 现在通了，但返回了 IPv6，程序优先去拨，移动网络没 IPv6 通路。→ `demudns` 加了 `-noaaaa`（默认开），对 AAAA 查询直接回空答案，只让程序走 IPv4。
+2. `tls: failed to verify certificate: x509: certificate signed by unknown authority` —— 安卓的 Go 程序读不到系统根证书。→ 模块自带 `cacert.pem`（Mozilla 干净版，已剔除构建机出口代理的私有 CA），安装时落到 `/data/adb/tailscale/cacert.pem`，`start.sh` 与 `service.sh` 都用 `SSL_CERT_FILE` 指过去。

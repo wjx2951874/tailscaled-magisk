@@ -46,7 +46,7 @@ sh "$MODDIR/start.sh"
 (
   sleep 120
   while :; do
-    TSUPD_DATA=$DATA_DIR "$DATA_DIR/bin/tsupdater" >> "$LOG" 2>&1
+    TSUPD_DATA=$DATA_DIR SSL_CERT_FILE=$DATA_DIR/cacert.pem "$DATA_DIR/bin/tsupdater" >> "$LOG" 2>&1
     sleep 21600
   done
 ) &
