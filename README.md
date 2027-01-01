@@ -97,3 +97,16 @@ su -c "ip -4 addr show tailscale0"
 - 节点身份在 `/data/adb/tailscale/tailscaled.state`，删掉等于退网。
 - 内核被裁掉 TUN 时（日志报 `operation not permitted` / `no such device`），
   把 `start.sh` 里的 `--tun=tailscale0` 换成 `--tun=userspace-networking`，走本地 SOCKS5 `127.0.0.1:1055`。
+
+## 为什么要自带 /etc/resolv.conf（v5 新增）
+
+安卓的域名解析由 netd 管，系统里**没有** `/etc/resolv.conf` 这个文件。而 Go 写的程序（`tailscaled`、`tsupdater`）解析域名只认它，缺了就会退到 `127.0.0.1:53`，直接被拒：
+
+```
+failed to resolve "controlplane.tailscale.com": ... connection refused
+"You are logged out. The last login error was: fetch control key ..."
+```
+
+表现就是：进程在跑、`tailscaled0` 却没地址、永远未登录。模块现在把 `system/etc/resolv.conf` 带进 zip，开机时由 Magisk/KernelSU 的 overlay 铺到 `/etc/resolv.conf`（只影响 Go 程序，安卓自身与所有 App 的 DNS 走 netd，不受影响）。`start.sh` 里还有一层兜底：文件不存在就现场写一次，并在日志里打印 `=== DNS 上游：N 个 ===` 便于自检。
+
+另外 `start.sh` 现在会 `export HOME=/data/adb/tailscale`，避免 tailscaled 往只读的 `/.cache` 写日志缓存。

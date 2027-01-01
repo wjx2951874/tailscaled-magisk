@@ -63,7 +63,7 @@ if [ -x "$DATA/bin/tailscaled" ]; then
   mkdir -p /dev/net
   [ -c /dev/net/tun ] || mknod /dev/net/tun c 10 200
   setsid "$DATA/bin/tailscaled" --tun=tailscale0 --state="$DATA/tailscaled.state" \
-    --socket="$DATA/tailscaled.sock" --port=41641 --accept-dns=false --verbose=1 \
+    --socket="$DATA/tailscaled.sock" --port=41641 --verbose=1 \
     > "$DATA/manual.log" 2>&1 &
   sleep 6
   if pidof tailscaled >/dev/null 2>&1; then

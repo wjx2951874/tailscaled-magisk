@@ -10,6 +10,18 @@ LOG=$DATA_DIR/tailscaled.log
 IFACE=tailscale0
 PORT=41641
 
+# tailscaled 会往 $HOME/.cache 写自己的日志策略缓存。su 环境下没有 HOME，
+# 它就去写根目录的 /.cache（只读），日志里会刷一堆 read-only file system。
+export HOME="$DATA_DIR"
+
+# 安卓没有 /etc/resolv.conf，而 Go 写的程序查域名只认这个文件。
+# 缺了它 tailscaled 解析不了 controlplane.tailscale.com，永远停在「未登录」。
+# 模块自带的 system/etc/resolv.conf 会在开机时 overlay 到这个位置；
+# 万一 overlay 没生效（个别内核不支持），这里再兜一次底并如实记日志。
+if ! grep -q '^nameserver' /etc/resolv.conf 2>/dev/null; then
+  printf 'nameserver 223.5.5.5\nnameserver 119.29.29.29\nnameserver 114.114.114.114\n' > /etc/resolv.conf 2>/dev/null
+fi
+
 # 日志超 512KB 滚动一次
 if [ -f "$LOG" ] && [ "$(wc -c < "$LOG")" -gt 524288 ]; then
   mv -f "$LOG" "$LOG.old"
@@ -35,6 +47,7 @@ sleep 1
 }
 
 echo "=== $(date '+%F %T') 启动 tailscaled $(cat $DATA_DIR/version 2>/dev/null) ===" >> "$LOG"
+echo "=== DNS 上游：$(grep -c '^nameserver' /etc/resolv.conf 2>/dev/null || echo 0) 个（/etc/resolv.conf）===" >> "$LOG"
 
 if command -v setsid >/dev/null 2>&1; then
   setsid "$BIN" \
