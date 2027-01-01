@@ -17,6 +17,24 @@
 | 安装时现下 GitHub 二进制 | 国内卡 0% | 二进制打进 zip，不联网装 |
 | 上游长期不更新 | 停在 v2.0.0.1 | 云端 CI 每 6 小时跟版 + 手机端每 6 小时自更新 |
 
+
+## 一条命令装好
+
+在 Termux 里整段粘贴（heredoc，不用管引号转义）：
+
+```sh
+su -c 'sh -s' <<'SCRIPT'
+<把仓库里的 onekey.sh 整段粘进来>
+SCRIPT
+```
+
+或者下载 onekey.sh 到手机后：`su -c 'sh /sdcard/Download/onekey.sh'`。
+
+脚本五步：备份节点身份 → 下载（curl / Magisk busybox wget 自动挑）→ sha256 校验 →
+清掉旧的开源模块（不碰 `/data/adb/tailscale`）→ 安装并立刻试跑一次。
+
+当前包 sha256：`4a2a15fe81d4444f0052d1d322750487a0a4972e377d740b91f91fca2078dcaa`，20910412 字节。
+
 ## 自动更新是怎么闭环的
 
 ```
