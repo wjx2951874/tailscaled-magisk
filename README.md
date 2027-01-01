@@ -127,3 +127,11 @@ v5 试过用模块的 `system/etc/resolv.conf` 让 overlay 铺到 `/etc/resolv.c
 
 1. `dial tcp [2606:b740:49::103]:443: connect: network is unreachable` —— DNS 现在通了，但返回了 IPv6，程序优先去拨，移动网络没 IPv6 通路。→ `demudns` 加了 `-noaaaa`（默认开），对 AAAA 查询直接回空答案，只让程序走 IPv4。
 2. `tls: failed to verify certificate: x509: certificate signed by unknown authority` —— 安卓的 Go 程序读不到系统根证书。→ 模块自带 `cacert.pem`（Mozilla 干净版，已剔除构建机出口代理的私有 CA），安装时落到 `/data/adb/tailscale/cacert.pem`，`start.sh` 与 `service.sh` 都用 `SSL_CERT_FILE` 指过去。
+
+## v8：让 tailscaled 只走本机代理端口
+
+国内直连 `controlplane.tailscale.com` 会被 DNS 污染（解析到 `192.200.0.x` 这类假地址，且每次还变）并被阻断，而手机上其他 App 能上网是因为走了 Clash 的 VPN。
+
+所以 `start.sh` 现在会自动探测本机代理端口（常见 7890/7891/7897/7893/2080 的 HTTP 口，以及 1080/10809 的 SOCKS 口），探测方式是用 curl 通过该端口访问控制服务器，返回 2xx/3xx/4xx 即认定可用，结果写进 `/data/adb/tailscale/proxy.conf`，之后每次开机直接复用。找到后给 tailscaled 设 `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`——它只连本机端口，域名由 Clash 那边解析出海，**系统 VPN 通道完全不占**。
+
+代理没探到时，回落到 demudns + 直连（会失败，但日志里 `代理：没探到` 一行能一眼看出原因）。
