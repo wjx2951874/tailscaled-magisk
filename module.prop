@@ -1,6 +1,6 @@
 id=demu_tailscaled
 name=Demu Tailscaled
-version=v1.106.9
-versionCode=10614
+version=v1.106.10
+versionCode=10615
 author=wjx2951874
 description=tailscaled 以 root 守护进程常驻，直连内核 TUN，不占用系统 VPN 通道。日志落盘、开机自启、掉线自愈、每 6 小时自动跟进上游新版。

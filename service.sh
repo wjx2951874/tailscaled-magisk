@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# 开机服务：等系统起完 → 拉起 tailscaled → 心跳看护 + 每 6 小时自查更新
+# 开机服务：等系统起完 → 拉起 tailscaled → 心跳看护（进程在不在 + 出口路还通不通）+ 每 6 小时自查更新
 
 MODDIR=${0%/*}
 DATA_DIR=/data/adb/tailscale
@@ -15,18 +15,37 @@ sleep 8
 
 sh "$MODDIR/start.sh"
 
-# 心跳：60 秒看一次，掉了就用同一套 start.sh 重拉；连续失败 5 次后放慢到 5 分钟一轮
+. "$MODDIR/egress.sh" 2>/dev/null
+
+# 心跳：60 秒一轮。除了"进程没了就重拉"，还负责复查出口——
+# FlClash 的 VPN 一开一关会改变 root 能不能直连，路变了必须按新线路重启，
+# 否则 tailscaled 会抱着一条已经断的路一直重试，看着"活着"其实连不上。
 (
   fails=0
   while :; do
     sleep 60
-    # demudns 是 tailscaled 的域名解析通道，掉了要立刻补，不然 tailscaled 会「活着但登不上」
+    # demudns 是域名解析通道，掉了要立刻补，不然 tailscaled 会「活着但登不上」
     if [ -x /data/adb/tailscale/bin/demudns ] && ! pidof demudns >/dev/null 2>&1; then
       if ! grep -q '^nameserver' /etc/resolv.conf 2>/dev/null; then
         echo "=== $(date '+%F %T') demudns 不在，补起来 ===" >> "$LOG"
         setsid /data/adb/tailscale/bin/demudns -listen 127.0.0.1:53,[::1]:53 >> "$LOG" 2>&1 &
       fi
     fi
+
+    CUR=$(cat "$DATA_DIR/egress" 2>/dev/null)
+    NEW=
+    if probe_direct; then
+      NEW=direct
+    elif find_proxy; then
+      NEW=proxy
+    fi
+    if [ -n "$NEW" ] && [ "$CUR" != "$NEW" ]; then
+      echo "=== $(date '+%F %T') 出口由 ${CUR:-未知} 变为 $NEW，按新线路重启 ===" >> "$LOG"
+      sh "$MODDIR/start.sh"
+      fails=0
+      continue
+    fi
+
     if pidof tailscaled >/dev/null 2>&1; then
       fails=0
       continue
@@ -42,7 +61,7 @@ sh "$MODDIR/start.sh"
 ) &
 
 # 自动更新：开机 2 分钟后查一次，之后每 6 小时一次。
-# 新版就下载 + sha256 校验 + 原子替换 + 重启，全过程写 /data/adb/tailscale/update.log
+# 新版就下载 + sha256 校验 + 原子替换 + 重启，全过程写进同一份日志。
 (
   sleep 120
   while :; do
