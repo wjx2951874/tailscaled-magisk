@@ -1,0 +1,3 @@
+bin/tailscaled
+bin/tailscale
+*.zip
